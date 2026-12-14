@@ -26,7 +26,19 @@ import (
 // for each reply: "[Comment by Ann Lee, 2026-02-01: Check this figure.]".
 // The words of the block stay as they are. The comments in a table follow
 // its rows.
+//
+// A block of a header or a footer has a line before it that says so:
+// "[header]" or "[footer]".
 func (b Block) Text() string {
+	s := b.text()
+	if b.Story != MainStory && s != "" {
+		return "[" + b.Story.String() + "]\n" + s
+	}
+	return s
+}
+
+// text is Text without what says the block is in a header or a footer.
+func (b Block) text() string {
 	s := b.plain()
 	if b.Kind == Note {
 		// The blocks of a note bring their own comments.
@@ -102,7 +114,20 @@ func (b Block) plain() string {
 // "reply", and a comment marked as resolved says "resolved". A comment is one
 // line: its paragraphs are joined with a space. Text of the document that
 // looks like CriticMarkup has its brace escaped.
+//
+// A block of a header or a footer has a line before it that says so:
+// "<!-- header -->" or "<!-- footer -->".
 func (b Block) Markdown() string {
+	md := b.markdown()
+	if b.Story != MainStory && md != "" {
+		return htmlComment(b.Story.String()) + "\n" + md
+	}
+	return md
+}
+
+// markdown is Markdown without what says the block is in a header or a
+// footer.
+func (b Block) markdown() string {
 	switch b.Kind {
 	case NewPage:
 		return htmlComment(b.Break.String())

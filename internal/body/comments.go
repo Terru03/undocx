@@ -54,6 +54,9 @@ type CommentsPart struct {
 	// Links maps the relationship ID of an external hyperlink of the part
 	// to its address.
 	Links map[string]string
+	// Charts maps the relationship ID of a chart of the part to the chart's
+	// part.
+	Charts map[string]string
 	// Threads is what the extended comments part says: which comments are
 	// replies to which, and which are resolved. It is empty for a document
 	// that has no such part.
@@ -292,7 +295,7 @@ func (w *walker) loadComments() error {
 	}
 	cfg := w.cfg
 	// A comment has no notes and no comments of its own.
-	cfg.Links, cfg.OpenNotes, cfg.OpenComments = part.Links, nil, nil
+	cfg.Links, cfg.Charts, cfg.OpenNotes, cfg.OpenComments = part.Links, part.Charts, nil, nil
 	child := newWalker(part.X, cfg)
 	// A heading in a comment is not a section of the document.
 	child.box = 1

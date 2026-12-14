@@ -69,6 +69,10 @@ type ObjectData = model.ObjectData
 // break.
 type BreakKind = model.BreakKind
 
+// Story says which part of the document a block belongs to: the text, a
+// header or a footer.
+type Story = model.Story
+
 const (
 	// Paragraph is body text, and anything not recognised as something
 	// else.
@@ -136,6 +140,13 @@ const (
 	Inserted = model.Inserted
 	// Deleted is content removed with changes being tracked.
 	Deleted = model.Deleted
+
+	// MainStory is the text of the document, with its notes.
+	MainStory = model.MainStory
+	// HeaderStory is a header, which Word shows at the top of each page.
+	HeaderStory = model.HeaderStory
+	// FooterStory is a footer, which Word shows at the bottom of each page.
+	FooterStory = model.FooterStory
 )
 
 // More warning codes, for problems met while reading the text.
@@ -192,6 +203,9 @@ const (
 	// WarnReview: a part could not be read to its end while Review was
 	// looking for comments and tracked changes.
 	WarnReview = "review"
+	// WarnHeadersFooters: a header or a footer could not be read in full,
+	// with ReadOptions.HeadersFooters.
+	WarnHeadersFooters = body.WarnMargins
 )
 
 // ReadOptions says what of a document to read. The zero value reads the
@@ -217,6 +231,28 @@ type ReadOptions struct {
 	// text. They are kept by default, each where Word anchors it, because a
 	// draft is often passed on for the sake of its comments.
 	OmitComments bool
+	// OmitNotes leaves out the footnotes and the endnotes: both the notes
+	// and the marks in the text that refer to them. They are kept by
+	// default, each after the block that refers to it.
+	OmitNotes bool
+	// HeadersFooters reads the headers and footers, which are left out by
+	// default: they repeat on every page, and are mostly page numbers, a
+	// title and a company's name. A header is written where its section
+	// starts, and a footer where its section ends, in the first section
+	// that shows it. Only the ones Word shows count: the first page's where
+	// the section has a different first page, the even pages' where the
+	// document has different odd and even pages, and the default one. A
+	// section that has none of a kind shows the previous section's, and one
+	// with the same text as one written before is not written again. The
+	// numbers of PAGE, NUMPAGES, SECTIONPAGES and STYLEREF fields are left
+	// out, since they are those of whichever page was laid out last: "Page
+	// 3 of 12" is written "Page of", and one with nothing but a page number
+	// is not written at all. Their blocks have Block.Story set; Markdown
+	// writes "<!-- header -->" or "<!-- footer -->" on the line before
+	// each, and plain text "[header]" or "[footer]". A heading in a header
+	// is a paragraph, and numbered paragraphs in headers and footers are
+	// counted apart from those of the text, as Word counts them.
+	HeadersFooters bool
 	// Breaks marks where the document starts a new page: at a page break,
 	// and at a section break that starts its section on a new page. Such a
 	// break between two blocks is a block of its own, of kind NewPage, which
@@ -284,6 +320,8 @@ const (
 	relComments  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 	relHeader    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
 	relFooter    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+	relChart     = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+	relSettings  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
 	// The part that says which comments are replies and which are resolved
 	// is an addition of Word 2013 ([MS-DOCX] 2.1.2).
 	relCommentsEx = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
@@ -304,7 +342,7 @@ func (d *Document) prepare(ctx context.Context) error {
 		}
 		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", d.main, err)
 	}
-	links := map[string]string{}
+	links, charts, margins := map[string]string{}, map[string]string{}, map[string]string{}
 	stylesPart, numberingPart := "", ""
 	first := func(part *string, r opc.Relationship) {
 		if !r.External && *part == "" && d.pkg.Has(r.Part) {
@@ -332,7 +370,14 @@ func (d *Document) prepare(ctx context.Context) error {
 		case relHeader, relFooter:
 			if !r.External && d.pkg.Has(r.Part) {
 				d.margins = append(d.margins, r.Part)
+				margins[r.ID] = r.Part
 			}
+		case relChart:
+			if !r.External {
+				charts[r.ID] = r.Part
+			}
+		case relSettings:
+			first(&d.settings, r)
 		}
 	}
 	styles := wml.NoStyles()
@@ -363,8 +408,96 @@ func (d *Document) prepare(ctx context.Context) error {
 			d.log.Add(WarnNumbering, "the numbering could not be read in full, and some list labels may be missing: %v", err)
 		}
 	}
-	d.styles, d.lists, d.links = styles, numbering, links
+	d.styles, d.lists, d.links, d.charts, d.marginIDs = styles, numbering, links, charts, margins
 	return nil
+}
+
+// partLinks reads the relationships of a part other than the main one for
+// the targets of its external hyperlinks and the parts of its charts. A
+// failure to read them is a warning, unless it must end the work.
+func (d *Document) partLinks(ctx context.Context, part string) (links, charts map[string]string, err error) {
+	rels, err := d.pkg.Relationships(ctx, part)
+	if err != nil {
+		if stop(err) {
+			return nil, nil, err
+		}
+		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", part, err)
+	}
+	links, charts = map[string]string{}, map[string]string{}
+	for _, r := range rels {
+		switch {
+		case r.Type == relHyperlink && r.External:
+			links[r.ID] = r.Target
+		case r.Type == relChart && !r.External:
+			charts[r.ID] = r.Part
+		}
+	}
+	return links, charts, nil
+}
+
+// evenAndOdd reads the settings for whether even pages have headers and
+// footers of their own. A settings part that cannot be read is taken to say
+// no, without a warning: the text is read all the same.
+func (d *Document) evenAndOdd(ctx context.Context) (bool, error) {
+	if d.settings == "" {
+		return false, nil
+	}
+	x, c, err := d.pkg.QuickXML(ctx, d.settings, nil, wml.SettingsAttrs)
+	if err != nil {
+		if stop(err) {
+			return false, err
+		}
+		return false, nil
+	}
+	defer c.Close()
+	on, err := wml.ReadEvenAndOdd(x)
+	if err != nil && stop(err) {
+		return false, err
+	}
+	return on, nil
+}
+
+// openMargin opens the header or the footer that the main part refers to by
+// the relationship ID, for the reader of the body. It returns nil when there
+// is no such part, or when it cannot be opened, which is a warning.
+func (d *Document) openMargin(ctx context.Context, id string) (*body.NotesPart, error) {
+	part := d.marginIDs[id]
+	if part == "" {
+		return nil, nil
+	}
+	links, charts, err := d.partLinks(ctx, part)
+	if err != nil {
+		return nil, err
+	}
+	x, c, err := d.pkg.XML(ctx, part, body.Understood)
+	if err != nil {
+		if stop(err) {
+			return nil, err
+		}
+		d.log.Add(WarnHeadersFooters, "the header or footer %s could not be read: %v", part, err)
+		return nil, nil
+	}
+	return &body.NotesPart{X: x, Links: links, Charts: charts, Close: func() { c.Close() }}, nil
+}
+
+// chartTitle returns the title of the chart in a chart part, or "". A part
+// that cannot be read has none. Each part is read once.
+func (d *Document) chartTitle(ctx context.Context, part string) string {
+	if title, ok := d.chartTitles[part]; ok {
+		return title
+	}
+	if d.chartTitles == nil {
+		d.chartTitles = map[string]string{}
+	}
+	title := ""
+	if d.pkg.Has(part) {
+		if x, c, err := d.pkg.XML(ctx, part, nil); err == nil {
+			title, _ = wml.ReadChartTitle(x)
+			c.Close()
+		}
+	}
+	d.chartTitles[part] = title
+	return title
 }
 
 // sections reads the main part again, for how each of its sections numbers
@@ -397,18 +530,9 @@ func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPar
 	if part == "" {
 		return nil, nil
 	}
-	rels, err := d.pkg.Relationships(ctx, part)
+	links, charts, err := d.partLinks(ctx, part)
 	if err != nil {
-		if stop(err) {
-			return nil, err
-		}
-		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", part, err)
-	}
-	links := map[string]string{}
-	for _, r := range rels {
-		if r.Type == relHyperlink && r.External {
-			links[r.ID] = r.Target
-		}
+		return nil, err
 	}
 	x, c, err := d.pkg.XML(ctx, part, body.Understood)
 	if err != nil {
@@ -418,7 +542,7 @@ func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPar
 		d.log.Add(WarnNotes, "the %s could not be read: %v", what, err)
 		return nil, nil
 	}
-	return &body.NotesPart{X: x, Links: links, Close: func() { c.Close() }}, nil
+	return &body.NotesPart{X: x, Links: links, Charts: charts, Close: func() { c.Close() }}, nil
 }
 
 // openComments opens the comments part for the reader of the body, with the
@@ -429,18 +553,9 @@ func (d *Document) openComments(ctx context.Context, mode body.Mode) (*body.Comm
 	if d.comments == "" {
 		return nil, nil
 	}
-	rels, err := d.pkg.Relationships(ctx, d.comments)
+	links, charts, err := d.partLinks(ctx, d.comments)
 	if err != nil {
-		if stop(err) {
-			return nil, err
-		}
-		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", d.comments, err)
-	}
-	links := map[string]string{}
-	for _, r := range rels {
-		if r.Type == relHyperlink && r.External {
-			links[r.ID] = r.Target
-		}
+		return nil, err
 	}
 	var threads []wml.CommentEx
 	if d.commentsEx != "" {
@@ -468,7 +583,7 @@ func (d *Document) openComments(ctx context.Context, mode body.Mode) (*body.Comm
 		d.log.Add(WarnComments, "the comments could not be read: %v", err)
 		return nil, nil
 	}
-	return &body.CommentsPart{X: x, Links: links, Threads: threads, Refs: refs, Close: func() { c.Close() }}, nil
+	return &body.CommentsPart{X: x, Links: links, Charts: charts, Threads: threads, Refs: refs, Close: func() { c.Close() }}, nil
 }
 
 // commentRefs reads where the text refers to each comment: the main part,
@@ -533,13 +648,26 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 		cfg := body.Config{
 			Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log,
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
-			Breaks:    opts.Breaks,
-			Changes:   opts.TrackedChanges.mode(),
-			Sections:  func() (wml.Sections, error) { return d.sections(ctx) },
-			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
+			Breaks:     opts.Breaks,
+			Changes:    opts.TrackedChanges.mode(),
+			Sections:   func() (wml.Sections, error) { return d.sections(ctx) },
+			Charts:     d.charts,
+			ChartTitle: func(part string) string { return d.chartTitle(ctx, part) },
+		}
+		if !opts.OmitNotes {
+			cfg.OpenNotes = func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) }
 		}
 		if !opts.OmitComments {
 			cfg.OpenComments = func() (*body.CommentsPart, error) { return d.openComments(ctx, cfg.Changes) }
+		}
+		if opts.HeadersFooters {
+			on, err := d.evenAndOdd(ctx)
+			if err != nil {
+				yield(Block{}, err)
+				return
+			}
+			cfg.EvenAndOdd = on
+			cfg.OpenMargin = func(id string) (*body.NotesPart, error) { return d.openMargin(ctx, id) }
 		}
 		n, err := body.Read(x, cfg, func(b model.Block) bool {
 			if !yield(b, nil) {
@@ -646,6 +774,7 @@ func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, 
 // each reply; see Block.Text.
 // A page break, with ReadOptions.Breaks, is a form feed.
 func (d *Document) WriteText(ctx context.Context, w io.Writer, opts ReadOptions) error {
+	story := MainStory
 	for b, err := range d.Blocks(ctx, opts) {
 		if err != nil {
 			return err
@@ -655,6 +784,12 @@ func (d *Document) WriteText(ctx context.Context, w io.Writer, opts ReadOptions)
 			// A paragraph that holds only the mark of a note.
 			continue
 		}
+		if b.Story != MainStory && b.Story == story {
+			// The line that says where it is was written for the block
+			// before.
+			line = strings.TrimPrefix(line, "["+b.Story.String()+"]\n")
+		}
+		story = b.Story
 		if b.Kind == ListItem && b.Level > 1 {
 			pad := strings.Repeat("  ", b.Level-1)
 			line = pad + strings.ReplaceAll(line, "\n", "\n"+pad)

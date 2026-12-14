@@ -21,12 +21,14 @@ internal/opc: the zip archive as a package: parts, content types, relationships
   │                     and mc:AlternateContent resolved
   ▼
 internal/wml: the styles and the list definitions, read whole, and how each
-              section numbers its notes
+              section numbers its notes and which headers and footers it
+              refers to
 internal/body: the main part, read as a stream into blocks, with the list
                counters kept as it goes (internal/numfmt writes the numbers)
                and each table kept until it ends; the footnotes, the endnotes
                and the comments, each read whole the first time the text
-               refers to one
+               refers to one; the headers and footers, each read whole the
+               first time a section shows it
   ▼
 internal/model: blocks and inline runs, and their Markdown and plain text
   ▼
@@ -216,6 +218,7 @@ The mark:
 - **A first number of 0 numbers every note 0.** Word does this, and any other first number counts on as usual. Two notes marked 0 are named `[^0]` and `[^0-2]`, like any two notes with one mark.
 - **What a note puts around its own number is not its text:** an opening bracket before `w:footnoteRef`, and a closing bracket, full stop, colon or slash straight after it. Corpus documents write their notes "(1) See above" and "1/ See above", which would otherwise read "() See above" and "/ See above".
 - **A note with nothing to show is left out with its reference.** Today that includes a note that holds only a picture.
+- **`ReadOptions.OmitNotes` leaves out the notes and the references to them,** for Markdown and plain text as for blocks (a caller of `Blocks` could always skip the blocks of kind `Note`, but not the marks in the text). A custom mark goes with its note: `w:customMarkFollows` makes the rest of the run the mark, and without the note it would be left standing in the text as an asterisk.
 
 Names in Markdown:
 
@@ -306,7 +309,9 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 
 - **An object of another program is named where it stands, and nothing in it is opened.** An OLE object (`w:object` with `o:OLEObject`, `w:objectEmbed` or `w:objectLink`, or an `o:OLEObject` in a VML picture) holds a picture of itself and the other program's data, neither of which is text. Left out, it vanishes from its sentence; an equation of Equation Editor 3.0 or MathType, the most common kind, leaves "where is" behind. So it becomes an inline of its own, `Object`, with what it is, in words, from its ProgID: "equation (MathType)", "Excel worksheet", "Visio drawing", "PDF document", and the ProgID itself for a kind not known. Markdown writes `<!-- embedded Excel worksheet -->`, plain text `[embedded Excel worksheet]`, a linked object says "linked", and the alternative text of its shape follows a colon.
 - **An HTML comment never starts a line with more after it.** At the start of a line Markdown takes `<!--` as the start of an HTML block, which runs to the end of the line, so the rest of the line would be read as HTML. When an object starts a line, what follows goes on the next line. A "--" in a title is written "-", so that nothing ends the comment early.
-- **An ActiveX control (`w:control`) is not an object** and is passed over, as before. Charts and Office Math equations are not OLE objects; they are #14.
+- **An ActiveX control (`w:control`) is not an object** and is passed over, as before. Office Math equations are not OLE objects; they are #14.
+- **A chart or a SmartArt diagram is named where it stands, by the same rules,** as an `Object` inline with `ObjectData.Drawing` set: `<!-- chart: Sales by region -->`, `<!-- SmartArt diagram -->`, plain text `[chart: Sales by region]`. Neither is an OLE object: Word draws them itself, from a chart part (`c:chartSpace`) or the parts of a diagram, which a drawing (`a:graphicData` with the chart or diagram URI) refers to. Left out, they leave no trace, and in the corpus there are 59 charts in 27 files and 17 diagrams in 11. The title is the chart's own, the text of `c:title` in `c:chart` (typed, or the cached text of the cell it is taken from), since that is what Word shows above it; else the title or description of the drawing (`wp:docPr`). The titles of axes are not the chart's. The chart part is read once, for its title only; the chart's data and the diagram's text are #14. A chart that Word 2016 and later draws in a newer format (`cx:chart`, inside `mc:AlternateContent`) is read through its fallback, which is a picture, and so is not named.
+- **A chart or a diagram that floats is a paragraph of its own after the one it is anchored in,** as a text box is. Where its anchor falls in the text is not where it is on the page, and may be in the middle of a word. One set in the line (`wp:inline`) stays where it stands, even in the middle of a word: one test document of the corpus does that.
 
 ### Page breaks
 
@@ -317,6 +322,20 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 - **In tables, text boxes, notes and comments a page break stays a line break.** A cell or a box cannot hold a block of the document, and Word does not break a page inside a note.
 - **`w:lastRenderedPageBreak` is ignored.** It is where the last program to lay the document out happened to end a page.
 - Checked in Word: each paragraph starts on the page these rules say, except that two breaks in a row leave an empty page.
+
+### Headers and footers
+
+Off by default (`ReadOptions.HeadersFooters`, CLI `-headers`), because they repeat on every page and are mostly a page number, a title and a company's name; with the option off nothing changes. Which header Word shows on which page was checked in Word, with documents built for the purpose: a section without a reference of a kind, the title page with and without a first-page header, even-page headers with the setting on and off, and numbered paragraphs in a header and a footer.
+
+- **A header is written where its section starts and a footer where its section ends,** in the first section that shows it. In a document of one section that is the top and the bottom. A header that changes with the chapter then sits beside the chapter, and lands in its chunk when a caller cuts by blocks. The other choice, all of them together at the top, loses that. With `ReadOptions.Breaks`, a header comes after the break that starts its section and a footer before the break that ends it.
+- **Only the ones Word shows count.** The first-page one where the section has `w:titlePg`, the even-page one where the settings have `w:evenAndOddHeaders`, the default one always: written in that order. A section without a reference of a kind shows the previous section's, and a first section without one shows none. Reading every part a section refers to would show text Word never shows: 88 corpus files refer to a first-page header and 72 have `w:titlePg`; 98 refer to an even-page one and 22 have the setting.
+- **Two are the same when their text is the same,** once the page numbers are left out, and each is written once in the document. A header is compared with headers and a footer with footers.
+- **The results of PAGE, NUMPAGES, SECTIONPAGES and STYLEREF are left out,** since the saved ones are those of whichever page was last laid out, and none of them is true of a header written once. A space on each side of one is one space, and none is left before a comma or a full stop: `Page 3 of 12` becomes `Page of`, and `page 3, printed` `page, printed`. A header or footer with no letter or digit left is not written. The other choice was to name the fields, `Page {PAGE} of {NUMPAGES}`; the plain words read better and search no worse. DATE, TIME and the like are kept, as in the body.
+- **Their blocks are ordinary blocks with `Block.Story` set** to `HeaderStory` or `FooterStory`. `Block.Markdown` writes `<!-- header -->` or `<!-- footer -->` on the line before the block, and `Block.Text` `[header]` or `[footer]`, so that a block taken alone still says where it is; the writers of a whole document write the line once for a run of such blocks. A list in a header does not nest into a list of the text around it.
+- **They take no part in the heading path.** A heading in a header is a paragraph, as in a text box, and the blocks have the path of the text around them.
+- **Numbered paragraphs in headers and footers are counted apart from those of the text,** and all the headers and footers together are one sequence, as Word counts them: a header item numbered 1. and a footer item 2. on a page whose text counts 1., 2. on its own. Each part is read once, so its numbers are those of its first reading.
+- **Everything else is read as in the body:** tables, text boxes, content controls, fields and tracked changes, with links and charts looked up in the relationships of the header's own part. A reference to a footnote or a comment in a header is passed over.
+- **The settings part is read for `w:evenAndOddHeaders` only,** quickly, and only with the option on.
 
 ### Styles and formatting
 
@@ -359,5 +378,6 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 - **`TestHeaderRows` states which rows are header rows,** with a table style that sets the first row apart, one that does not, and the option in both of its forms.
 - **`TestTables` and `TestTableGrid` state the table rules,** one small document for each, with both outputs written out. `TestTableTime` guards the costs: a long table, cells that claim to be wide, one very wide row over many short ones, and deep nesting.
 - **`TestNotes` states the rules for notes** the same way, and `TestNoteTime` guards their cost: many notes, many notes with one mark, and one note referred to many times.
+- **`TestHeadersFooters` states the rules for headers and footers,** with the documents checked in Word, and that with the option off none is read. `TestMarginTime` guards their cost: a long header shown in every one of many sections, and two footers that take turns. `FuzzMargins` reads arbitrary bytes as the main part, a header and a footer, and checks that reading headers and footers leaves the blocks of the text as they were. `TestCharts` states the rules for charts and diagrams.
 - **`TestComments` states the rules for comments,** and checks for each that leaving comments out gives the text without them. `TestCommentTime` guards their cost: a comment on every paragraph, a long chain of replies that ends in a circle, ranges that never end, many comments in one paragraph, and one comment over many runs. `FuzzComments` reads arbitrary bytes as the main part, the comments and the part that threads them.
 - **Not in this repository:** a corpus of documents written by Word and other programs, a harness that compares against other converters, a check of list labels against LibreOffice's, a check of table grids against pandoc's HTML output, a check of the marks and text of notes against LibreOffice's HTML output, a check of comments against LibreOffice's OpenDocument output and against counts made from the files, and a mutation sweep that damages every corpus file. They are run before each release, and their documents are never committed.

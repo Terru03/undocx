@@ -91,6 +91,24 @@ type Config struct {
 	// page break with text on both sides stays in its paragraph, as an
 	// inline. Otherwise a page break is a line break.
 	Breaks bool
+	// OpenMargin opens the header or the footer that the main part refers
+	// to by a relationship ID, the first time it is needed. It returns nil
+	// when there is no such part. When OpenMargin is nil, headers and
+	// footers are left out.
+	OpenMargin func(id string) (*NotesPart, error)
+	// EvenAndOdd says that the document gives even pages headers and
+	// footers of their own (w:evenAndOddHeaders in its settings).
+	EvenAndOdd bool
+	// Charts maps the relationship ID of a chart of the part being read to
+	// the chart's part, and ChartTitle returns the title a chart part gives
+	// its chart, or "". ChartTitle may be nil.
+	Charts     map[string]string
+	ChartTitle func(part string) string
+
+	// pageFields leaves out the results of the fields that number pages,
+	// whose saved results are those of whichever page was laid out last:
+	// in headers and footers.
+	pageFields bool
 }
 
 // Mode is how tracked changes are read.
@@ -146,6 +164,7 @@ type field struct {
 	instr    strings.Builder
 	inResult bool
 	hide     bool   // the result is left out
+	page     bool   // the field numbers pages, and its result is left out
 	link     string // the result links here
 	// gone says that the field's start is not part of the document as it is
 	// read, deleted or inserted: its result goes with it, as in Word. change
@@ -223,6 +242,12 @@ type walker struct {
 	// paraIDs collects the IDs of the paragraphs read, in a comments part.
 	paraIDs *[]string
 
+	// margins is the headers and footers, or nil when they are left out.
+	margins *margins
+	// cut says that the result of a field that numbers pages was left out
+	// just before, so that a space on each side of it is one space.
+	cut bool
+
 	placeholders int
 	unmapped     map[string]int
 	equations    int
@@ -239,9 +264,16 @@ func Read(x *xmlstream.Reader, cfg Config, yield func(model.Block) bool) (int, e
 	w := newWalker(x, cfg)
 	w.yield, w.out = yield, w.top
 	w.breaks = cfg.Breaks
+	if cfg.OpenMargin != nil {
+		w.margins = newMargins(w)
+	}
 	err := w.readBlocks(0)
 	if err == nil && !w.stop {
 		w.flushCarry()
+		// The footers of the last section, which is the body's.
+		if !w.stop && !w.footers() {
+			w.stop = true
+		}
 	}
 	w.report()
 	return w.blocks, err
@@ -322,6 +354,9 @@ func (w *walker) top(b model.Block) bool {
 				return false
 			}
 		}
+	}
+	if b.Kind != model.Note && !w.headers() {
+		return false
 	}
 	w.blocks++
 	if b.Kind == model.Heading {
@@ -620,6 +655,11 @@ type para struct {
 	goneN  int
 	kinds  [3]int
 	custom *customMark // a reference to a note whose mark is being read
+	// drawTitle is the title of the last drawing begun, from its wp:docPr,
+	// and floating says that it floats: it is anchored to the paragraph, not
+	// set in its line.
+	drawTitle string
+	floating  bool
 	// afterMark says that the number of the note this paragraph starts was
 	// read last, and what closes it may follow: the bracket of "(1)", the
 	// slash of "1/".
@@ -720,6 +760,19 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 			// An object shown by a VML shape outside a w:object.
 			w.object(p, wml.OLEObject(el))
 			return x.Skip()
+		}
+		switch {
+		case el.Name.Space == nsWP && (el.Name.Local == "anchor" || el.Name.Local == "inline"):
+			p.floating = el.Name.Local == "anchor"
+		case el.Name.Space == nsWP && el.Name.Local == "docPr":
+			// What a drawing shows, said before the drawing itself.
+			p.drawTitle = wml.Attr(el, "title")
+			if p.drawTitle == "" {
+				p.drawTitle = wml.Attr(el, "descr")
+			}
+			return x.Skip()
+		case el.Name.Space == nsDrawing && el.Name.Local == "graphicData":
+			return w.graphic(p, el)
 		}
 		// Drawings and VML shapes: nothing of theirs is text, but a text
 		// box inside one holds paragraphs, so the search goes on inside.
@@ -1141,6 +1194,20 @@ func (w *walker) text(p *para, s string, literal bool) {
 		}
 		s = clean(s)
 	}
+	if w.cut {
+		// "Page 3 of 12" without its numbers is "Page of", with one space
+		// between the words, and "page 3, printed" is "page, printed".
+		n := len(p.inlines)
+		if n == 0 || p.inlines[n-1].Kind == model.Text && strings.HasSuffix(p.inlines[n-1].Text, " ") {
+			if s = strings.TrimLeft(s, " "); s == "" {
+				return
+			}
+			if n > 0 && strings.ContainsAny(s[:1], ",.;:!?)") {
+				p.inlines[n-1].Text = strings.TrimRight(p.inlines[n-1].Text, " ")
+			}
+		}
+		w.cut = false
+	}
 	w.feed(s)
 	in := model.Inline{
 		Text:        s,
@@ -1271,6 +1338,9 @@ func (w *walker) endField() {
 		return
 	}
 	if n := len(w.fields); n > 0 {
+		if w.fields[n-1].page {
+			w.cut = true
+		}
 		w.fields = w.fields[:n-1]
 	}
 }
@@ -1284,6 +1354,10 @@ func (w *walker) separate(f *field) {
 		return
 	}
 	switch strings.ToUpper(args[0]) {
+	case "PAGE", "NUMPAGES", "SECTIONPAGES", "STYLEREF":
+		if w.cfg.pageFields {
+			f.hide, f.page = true, true
+		}
 	case "TOC":
 		f.hide = !w.cfg.TOC
 	case "HYPERLINK":
@@ -1359,6 +1433,7 @@ func (w *walker) finish(p *para) {
 	_ = w.endMark(p)
 	// The text a comment is about may go on in the next paragraph.
 	w.feed(" ")
+	w.cut = false
 	switch {
 	case p.props.DropCap, p.props.MarkDeleted && w.cfg.Changes != Reject, p.props.MarkInserted && w.cfg.Changes == Reject:
 		// The paragraph runs on into the next one. When changes are shown,
@@ -1399,6 +1474,9 @@ func (w *walker) finish(p *para) {
 	}
 	w.settlePage()
 	if p.props.SectionEnd && w.box == 0 {
+		if !w.stop && !w.footers() {
+			w.stop = true
+		}
 		w.sectionEnd()
 		if w.pages() {
 			w.sectionBreak(w.notes.section)

@@ -729,6 +729,26 @@ func Fixtures() []Fixture {
 			MarkdownNot: []string{"[equation"},
 		},
 		{
+			Name:  "charts",
+			About: "charts and a SmartArt diagram: a chart with a title of its own, one with only the drawing's title, one with neither, and a diagram",
+			Doc: func() *Doc {
+				d := New()
+				titled := d.Chart(BarChart(ChartTitle("Sales by region")))
+				plain := d.Chart(BarChart(""))
+				bare := d.Chart(BarChart(""))
+				return d.Body(
+					Para(R("Sales grew. "), d.ChartRun(1, titled, "Drawing title not used")),
+					Para(d.ChartRun(2, plain, "Costs per quarter")),
+					Para(R("Before "), d.ChartRun(3, bare, ""), R(" after.")),
+					Para(d.SmartArt(4, "Approval steps")))
+			},
+			Text:        lines("Sales grew.", "Before after."),
+			Must:        []string{"Sales grew. [chart: Sales by region]", "[chart: Costs per quarter]", "Before [chart] after.", "[SmartArt diagram: Approval steps]"},
+			MustNot:     []string{"Drawing title not used", "Units", "North"},
+			Markdown:    []string{"Sales grew. <!-- chart: Sales by region -->", "<!-- chart: Costs per quarter -->", "Before <!-- chart --> after.", "<!-- SmartArt diagram: Approval steps -->"},
+			MarkdownNot: []string{"[chart"},
+		},
+		{
 			Name:  "hidden-mark",
 			About: "a numbered paragraph whose mark is hidden, which runs into the next, and one whose text and mark are hidden",
 			Doc: func() *Doc {

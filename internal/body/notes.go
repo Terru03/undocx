@@ -26,13 +26,16 @@ const (
 	maxNoteName = 24 // characters of a mark used to name its note
 )
 
-// NotesPart is the footnotes part or the endnotes part of a document, opened
-// for reading.
+// NotesPart is a part of a document other than the main one, opened for
+// reading: the footnotes, the endnotes, a header or a footer.
 type NotesPart struct {
 	X *xmlstream.Reader
 	// Links maps the relationship ID of an external hyperlink of the part
 	// to its address.
 	Links map[string]string
+	// Charts maps the relationship ID of a chart of the part to the chart's
+	// part.
+	Charts map[string]string
 	// Close releases the part. It may be nil.
 	Close func()
 }
@@ -99,6 +102,9 @@ type customMark struct {
 	kind noteKind
 	id   int
 	ok   bool // the reference names a note
+	// omit says that notes are not read here, and the mark goes with its
+	// note.
+	omit bool
 	text strings.Builder
 }
 
@@ -107,7 +113,15 @@ type customMark struct {
 func (w *walker) reference(p *para, el xml.StartElement, kind noteKind) error {
 	// A reference in hidden text is made: Word gives it its number and
 	// prints its note, though not its mark.
-	if w.cfg.OpenNotes == nil || !w.present(p) {
+	if !w.present(p) {
+		return nil
+	}
+	if w.cfg.OpenNotes == nil {
+		// Notes are left out, and so is a mark typed in the text for one.
+		p.custom = nil
+		if p.runDepth != 0 && wml.AttrOn(el, "customMarkFollows") {
+			p.custom = &customMark{kind: kind, omit: true}
+		}
 		return nil
 	}
 	if err := w.endMark(p); err != nil {
@@ -149,6 +163,9 @@ func (w *walker) endMark(p *para) error {
 		return nil
 	}
 	p.custom = nil
+	if c.omit {
+		return nil
+	}
 	return w.note(p, c.kind, c.id, c.ok, cleanLabel(c.text.String()), true)
 }
 
@@ -351,7 +368,7 @@ func (w *walker) notePart(kind noteKind) (map[int][]model.Block, error) {
 		defer part.Close()
 	}
 	cfg := w.cfg
-	cfg.Links, cfg.OpenNotes = part.Links, nil
+	cfg.Links, cfg.Charts, cfg.OpenNotes = part.Links, part.Charts, nil
 	child := newWalker(part.X, cfg)
 	// A heading in a note is not a section of the document.
 	child.box, child.inNote = 1, true
