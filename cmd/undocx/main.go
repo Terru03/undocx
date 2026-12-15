@@ -55,9 +55,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: undocx info [-json] [-review] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-max BYTES] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] [-breaks] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-no-notes] [-headers] [-changes accept|show|reject] [-breaks] [-max BYTES] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-no-notes] [-headers] [-changes accept|show|reject] [-breaks] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] [-no-notes] [-headers] [-changes accept|show|reject] [-breaks] file.docx")
 	os.Exit(64)
 }
 
@@ -188,6 +188,8 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
 	placeholders := fs.Bool("placeholders", false, "keep the prompts of content controls that are not filled in")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
+	noNotes := fs.Bool("no-notes", false, "leave out the footnotes and endnotes")
+	headers := fs.Bool("headers", false, "read the headers and footers")
 	changes := changesFlag(fs)
 	breaks := fs.Bool("breaks", false, "mark page breaks and section breaks that start a new page")
 	maxBytes := fs.Int("max", 0, "stop after about this many bytes (Markdown only)")
@@ -203,7 +205,7 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	defer doc.Close()
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
-	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments, TrackedChanges: changes(), Breaks: *breaks}
+	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments, OmitNotes: *noNotes, HeadersFooters: *headers, TrackedChanges: changes(), Breaks: *breaks}
 	if markdown {
 		err = doc.WriteMarkdown(ctx, out, undocx.MarkdownOptions{ReadOptions: read, MaxBytes: *maxBytes})
 	} else {
@@ -220,12 +222,15 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 // blocks prints one JSON object per block: its kind, level, style, heading
 // path and text. For a table the text is a line for each row, with a tab
 // between cells. A note has its name, and a block that refers to notes has
-// their names. A block with comments has them, each with its replies, and
+// their names. A block of a header or a footer says which in "story". A
+// block with comments has them, each with its replies, and
 // the text they are about.
 func blocks(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blocks", flag.ExitOnError)
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
+	noNotes := fs.Bool("no-notes", false, "leave out the footnotes and endnotes")
+	headers := fs.Bool("headers", false, "read the headers and footers")
 	changes := changesFlag(fs)
 	breaks := fs.Bool("breaks", false, "mark page breaks and section breaks that start a new page")
 	fs.Parse(args)
@@ -240,7 +245,7 @@ func blocks(ctx context.Context, args []string) error {
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 	enc := json.NewEncoder(out)
-	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments, TrackedChanges: changes(), Breaks: *breaks}) {
+	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments, OmitNotes: *noNotes, HeadersFooters: *headers, TrackedChanges: changes(), Breaks: *breaks}) {
 		if err != nil {
 			return err
 		}
@@ -250,6 +255,7 @@ func blocks(ctx context.Context, args []string) error {
 			Label     string   `json:"label,omitempty"`
 			Style     string   `json:"style,omitempty"`
 			Path      []string `json:"path,omitempty"`
+			Story     string   `json:"story,omitempty"`
 			Rows      int      `json:"rows,omitempty"`
 			Columns   int      `json:"columns,omitempty"`
 			Continued bool     `json:"continued,omitempty"`
@@ -260,6 +266,10 @@ func blocks(ctx context.Context, args []string) error {
 			Comments  []thread `json:"comments,omitempty"`
 			Text      string   `json:"text"`
 		}{Kind: b.Kind.String(), Level: b.Level, Label: b.Label, Style: b.Style, Path: b.Path}
+		if b.Story != undocx.MainStory {
+			// Said here, so not in the text as well.
+			out.Story, b.Story = b.Story.String(), undocx.MainStory
+		}
 		switch b.Kind {
 		case undocx.Table:
 			out.Rows, out.Columns, out.Continued = len(b.Table.Rows), b.Table.Columns, b.Table.Continued

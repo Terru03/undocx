@@ -48,10 +48,47 @@ const (
 )
 
 // Section is what the reader takes from the properties of one section of a
-// document: how it numbers its notes, and how it begins.
+// document: how it numbers its notes, how it begins, and its headers and
+// footers.
 type Section struct {
 	Footnotes, Endnotes NoteProps
 	Start               SectionStart
+	// Headers and Footers are the relationship IDs of the section's own
+	// headers and footers, by kind (MarginDefault, MarginFirst,
+	// MarginEven), or empty where it has none of a kind.
+	Headers, Footers [3]string
+	// TitlePage reports that the first page of the section has a header and
+	// a footer of its own (w:titlePg).
+	TitlePage bool
+}
+
+// The kinds of header and footer a section refers to (ST_HdrFtr).
+const (
+	MarginDefault = iota
+	MarginFirst
+	MarginEven
+)
+
+// marginKind reads the w:type of a w:headerReference or w:footerReference.
+// The default is the default header.
+func marginKind(v string) int {
+	switch v {
+	case "first":
+		return MarginFirst
+	case "even":
+		return MarginEven
+	}
+	return MarginDefault
+}
+
+// relID returns the relationship ID an element names, r:id.
+func relID(el xml.StartElement) string {
+	for _, a := range el.Attr {
+		if a.Name.Local == "id" && a.Name.Space != NS {
+			return a.Value
+		}
+	}
+	return ""
 }
 
 // DefaultSection returns the numbering of a section that states none.
@@ -97,14 +134,15 @@ func (s *Sections) add(sec Section) {
 // a quick reader (xmlstream.Options.Quick).
 func SectionAttrs(n xml.Name) bool {
 	switch n.Local {
-	case "numFmt", "numStart", "numRestart", "type":
+	case "numFmt", "numStart", "numRestart", "type", "headerReference", "footerReference", "titlePg":
 		return true
 	}
 	return false
 }
 
 // ReadSections reads the main part from x, which must be at its start, for
-// how each section numbers its notes and how it begins. x may be quick, with SectionAttrs. A
+// how each section numbers its notes, how it begins and which headers and
+// footers it refers to. x may be quick, with SectionAttrs. A
 // section ends with a paragraph whose properties hold a w:sectPr, and the
 // last one with the w:sectPr of the body. Paragraphs in text boxes end no
 // section. On an error it returns the sections read before it.
@@ -155,6 +193,17 @@ func ReadSections(x *xmlstream.Reader) (Sections, error) {
 						return readNoteProps(x, &sec.Endnotes)
 					case c.Name.Space == NS && c.Name.Local == "type":
 						sec.Start = sectionStart(Val(c))
+					case c.Name.Space == NS && c.Name.Local == "titlePg":
+						sec.TitlePage = Bool(c) == On
+					case c.Name.Space == NS && (c.Name.Local == "headerReference" || c.Name.Local == "footerReference"):
+						refs := &sec.Headers
+						if c.Name.Local == "footerReference" {
+							refs = &sec.Footers
+						}
+						// Of two references of one kind, the first is used.
+						if k := marginKind(Attr(c, "type")); refs[k] == "" {
+							refs[k] = relID(c)
+						}
 					}
 					return x.Skip()
 				})

@@ -98,7 +98,13 @@ type Document struct {
 	// the header and footer parts.
 	comments, commentsEx string
 	margins              []string
-	review               *Review // nil until Review is first called
+	// marginIDs is the header and footer parts by the relationship IDs the
+	// main part refers to them by, charts the chart parts of the main part
+	// by theirs, and chartTitles the titles of the charts read so far, by
+	// part. settings is the name of the settings part, or empty.
+	marginIDs, charts, chartTitles map[string]string
+	settings                       string
+	review                         *Review // nil until Review is first called
 }
 
 // OpenFile opens the document at path. Close the Document to release the

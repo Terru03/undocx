@@ -101,6 +101,31 @@ type Block struct {
 	Note *NoteData
 	// Break is what a NewPage block is: a page break or a section break.
 	Break BreakKind
+	// Story says where the block is: in the text of the document, which is
+	// the zero value, or in a header or a footer.
+	Story Story
+}
+
+// Story says which part of the document a block belongs to.
+type Story int8
+
+const (
+	// MainStory is the text of the document, and its notes.
+	MainStory Story = iota
+	// HeaderStory is a header: the text at the top of each page.
+	HeaderStory
+	// FooterStory is a footer: the text at the bottom of each page.
+	FooterStory
+)
+
+func (s Story) String() string {
+	switch s {
+	case HeaderStory:
+		return "header"
+	case FooterStory:
+		return "footer"
+	}
+	return "main"
 }
 
 // BreakKind says what a break is.
@@ -138,8 +163,8 @@ func (k BreakKind) String() string {
 
 // ObjectData is an object of another program that the document embeds or
 // links to (OLE), such as a worksheet, a drawing or an equation made with an
-// older equation editor. Its content is not read; the text says that it is
-// there and what it is.
+// older equation editor, or a chart or a SmartArt diagram. Its content is not
+// read; the text says that it is there and what it is.
 type ObjectData struct {
 	// Name says what the object is, in words: "Excel worksheet", "Visio
 	// drawing", "equation (MathType)". For a kind of object the reader does
@@ -155,14 +180,19 @@ type ObjectData struct {
 	// Linked reports that the object is kept in another file, which the
 	// document refers to and the reader does not open.
 	Linked bool
+	// Drawing reports that the object is a chart or a SmartArt diagram,
+	// which Word draws itself, and not an object of another program. Its
+	// Name is "chart" or "SmartArt diagram", and its ProgID is empty.
+	Drawing bool
 }
 
 // Describe returns what the object is, on one line: "embedded Excel
-// worksheet", "linked Word document: Annual report", "equation (MathType)".
+// worksheet", "linked Word document: Annual report", "equation (MathType)",
+// "chart: Sales by region".
 func (o *ObjectData) Describe() string {
 	s := o.Name
 	switch {
-	case o.Equation:
+	case o.Equation, o.Drawing:
 	case o.Linked:
 		s = "linked " + s
 	default:

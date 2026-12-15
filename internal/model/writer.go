@@ -31,6 +31,9 @@ type MarkdownWriter struct {
 	item bool
 	// held is the notes kept until the list is back at the margin.
 	held []string
+	// story is where the last block written is: in the text, a header or a
+	// footer.
+	story Story
 }
 
 type openItem struct {
@@ -47,10 +50,19 @@ type lastItem struct {
 
 // Block returns the block as Markdown, preceded by what separates it from
 // the block written before. It returns "" for a block with nothing to show.
+//
+// Of the blocks of a header or a footer in a row, only the first has the
+// line that says where it is.
 func (w *MarkdownWriter) Block(b Block) string {
 	md := b.Markdown()
 	if md == "" {
 		return ""
+	}
+	if b.Kind != Note {
+		if b.Story != MainStory && b.Story == w.story {
+			md = strings.TrimPrefix(md, htmlComment(b.Story.String())+"\n")
+		}
+		w.story = b.Story
 	}
 	if b.Kind == Note && len(w.open) > 0 {
 		// The next block may be nested in the item above, and a footnote
@@ -63,7 +75,9 @@ func (w *MarkdownWriter) Block(b Block) string {
 		sep = "\n\n"
 	}
 	w.n++
-	if b.Kind != ListItem {
+	if b.Kind != ListItem || b.Story != MainStory {
+		// A list in a header or a footer is not nested in the list of the
+		// text around it, and starts with a line of its own.
 		w.open, w.last, w.item = w.open[:0], w.last[:0], false
 		return w.End() + sep + md
 	}

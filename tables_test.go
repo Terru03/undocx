@@ -386,20 +386,28 @@ func TestTableTime(t *testing.T) {
 
 	// One row of very many cells, then very many rows of one cell: the
 	// short rows are not filled out to the width of the long one.
-	var sb strings.Builder
-	var cells []string
-	for i := range 20000 {
-		cells = append(cells, tcPr(`<w:vMerge w:val="restart"/>`, p(fmt.Sprint(i))))
+	// Filling them out would cost the square of the size: 100 times the
+	// time for 10 times the cells and rows. The bound is against a smaller
+	// table and not a number of seconds, so that it holds on a slow machine
+	// and under the race detector.
+	wideRow := func(n int) string {
+		var sb strings.Builder
+		var cells []string
+		for i := range n {
+			cells = append(cells, tcPr(`<w:vMerge w:val="restart"/>`, p(fmt.Sprint(i))))
+		}
+		sb.WriteString(tr(cells...))
+		for i := range n {
+			sb.WriteString(trPr(`<w:gridBefore w:val="60"/><w:gridAfter w:val="60"/>`, tc(fmt.Sprint(i))))
+		}
+		return tbl(1, sb.String())
 	}
-	sb.WriteString(tr(cells...))
-	for i := range 20000 {
-		sb.WriteString(trPr(`<w:gridBefore w:val="60"/><w:gridAfter w:val="60"/>`, tc(fmt.Sprint(i))))
+	small, _ = timeIt(wideRow(2000), 0)
+	wide, size := timeIt(wideRow(20000), 0)
+	if wide > 30*small || size > 20<<20 {
+		t.Errorf("a wide row over many short ones: 10 times the size took %s against %s, %d bytes out", wide, small, size)
 	}
-	wide, size := timeIt(tbl(1, sb.String()), 0)
-	if wide > 5*time.Second || size > 20<<20 {
-		t.Errorf("a wide row over many short ones: %s, %d bytes out", wide, size)
-	}
-	t.Logf("20,000 cells in a row, then 20,000 rows: %s, %d bytes out", wide, size)
+	t.Logf("2,000 cells in a row, then 2,000 rows: %s; 20,000 and 20,000: %s, %d bytes out", small, wide, size)
 
 	// Tables nested as deep as the reader is allowed to go.
 	nest := func(n int) string {

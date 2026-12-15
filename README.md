@@ -2,7 +2,7 @@
 
 A pure-Go package that reads Word documents (`.docx`) and returns their content as Markdown, plain text or a structured model, for language models and search indexes. It is the companion of [unpdf](https://github.com/gomcpgo/unpdf) and the reverse of [htmltodocx](https://github.com/gomcpgo/htmltodocx).
 
-**Status: early. The package reads text, headings, formatting, links, fields, lists with the numbers Word shows, tables, footnotes and endnotes, comments, and form fields. See "Not yet" below.**
+**Status: early. The package reads text, headings, formatting, links, fields, lists with the numbers Word shows, tables, footnotes and endnotes, comments, form fields, and headers and footers. See "Not yet" below.**
 
 What works today:
 
@@ -14,16 +14,17 @@ What works today:
 - Headings by outline level and built-in style name, so documents in any language and with renamed styles work.
 - Bold, italic, strike-through, superscript, subscript and code; links; the cached results of fields.
 - Legacy form fields as they are filled in: check boxes as ☒ or ☐, drop-down lists as the entry chosen, text inputs as typed. Content controls likewise, with unfilled prompts left out.
-- Embedded and linked objects (OLE) named where they stand, so an equation of an older equation editor or an embedded worksheet does not vanish from its sentence: `<!-- equation (MathType) -->`, `<!-- embedded Excel worksheet -->`. Nothing in them is opened.
+- Embedded and linked objects (OLE) named where they stand, so an equation of an older equation editor or an embedded worksheet does not vanish from its sentence: `<!-- equation (MathType) -->`, `<!-- embedded Excel worksheet -->`. Nothing in them is opened. Charts and SmartArt diagrams likewise, with the chart's title: `<!-- chart: Sales by region -->`, `<!-- SmartArt diagram -->`.
 - Optionally, page breaks and the section breaks that start a new page, as `<!-- page break -->` between blocks (`ReadOptions.Breaks`).
+- Optionally, headers and footers (`ReadOptions.HeadersFooters`): each one Word shows, once, where its section starts or ends, marked `<!-- header -->` and `<!-- footer -->`, without the page numbers, which are those of whichever page was laid out last: "Page 3 of 12" is "Page of".
 - Lists and numbered headings with the labels Word displays, counted the way Word counts: `4.2`, `(b)`, `iii.`, `Article VII`, continued across interruptions and restarted where Word restarts them. Bullets and plain `1.` lists become Markdown lists; other labels are kept as text, so "see clause 4.2" still means something.
 - Tables with their cells where a reader sees them: merged cells, tables in cells, header rows, and the hair-wide columns Word leaves in a grid folded away. A pipe table in Markdown, or an HTML table where cells are merged; a line for each row with tabs between cells in plain text. A table that only frames text is written as that text.
-- Footnotes and endnotes as Markdown footnotes, under the marks Word shows (`[^3]`, `[^iv]`, `[^*]`), so "see note 12 above" still points at note 12. A note is written straight after the paragraph or table that refers to it, not at the end, so a piece cut out of the document keeps its notes.
+- Footnotes and endnotes as Markdown footnotes, under the marks Word shows (`[^3]`, `[^iv]`, `[^*]`), so "see note 12 above" still points at note 12. A note is written straight after the paragraph or table that refers to it, not at the end, so a piece cut out of the document keeps its notes. `ReadOptions.OmitNotes` leaves them out.
 - Comments where Word anchors them, with author, day, replies and the resolved state, in CriticMarkup: `{==the text==}{>>Ann Lee, 2026-02-01: the comment<<}`. In plain text a comment is a line after its paragraph. `ReadOptions.OmitComments` leaves them out.
 - Whether a document has comments or tracked changes that nobody has dealt with, and how many changes of each kind and by whom, counted as Word lists them (`Review`).
 - Each block with the headings it stands under, for citations and for cutting a document into chunks. A table is one block with its rows and cells; a very long one comes in parts. A note is a block of its own, and a comment is part of the block it is about.
 
-Not yet: headers and footers, images, and equations.
+Not yet: images, equations, and what is inside charts and SmartArt diagrams.
 
 ```go
 doc, err := undocx.OpenFile(ctx, "contract.docx", undocx.Options{})
@@ -65,6 +66,7 @@ Modified:         2026-02-03T17:30:00Z
 $ go run ./cmd/undocx markdown contract.docx
 $ go run ./cmd/undocx markdown -changes show contract.docx     # or reject; accept is the default
 $ go run ./cmd/undocx markdown -breaks contract.docx            # mark page and section breaks
+$ go run ./cmd/undocx markdown -headers contract.docx           # with headers and footers; -no-notes, -no-comments leave those out
 $ go run ./cmd/undocx info -review contract.docx
 $ go run ./cmd/undocx text contract.docx
 ```
@@ -78,7 +80,7 @@ $ go run ./cmd/undocx text contract.docx
 
 ## Test documents
 
-`internal/docxtest` builds packages from WordprocessingML written by hand from ECMA-376: 46 documents, one per feature, each with the text Word displays. No file saved by Word or any other program is part of this repository.
+`internal/docxtest` builds packages from WordprocessingML written by hand from ECMA-376: 47 documents, one per feature, each with the text Word displays. No file saved by Word or any other program is part of this repository.
 
 ```
 go test ./...
